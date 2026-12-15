@@ -127,7 +127,7 @@ input.missing{border-color:var(--crit);border-width:2px}
 .legend i.dash{background:repeating-linear-gradient(90deg,var(--muted) 0 5px,transparent 5px 8px)}
 .dev.pos{color:var(--good)} .dev.neg{color:var(--crit)}
 .ig{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
-.ig label{display:grid;gap:3px;font-size:12px;color:var(--muted)}
+.ig label{display:grid;gap:3px;align-content:end;font-size:12px;color:var(--muted)}
 .ig input,.ig select{width:100%;min-width:0}
 td.p{background:var(--warn-bg)}
 td.pl{color:var(--muted)}
@@ -365,7 +365,7 @@ Reglas:
 - "supuestos_archivo": los supuestos de proyección que traiga el material (inflación, aumentos de precio o nómina, metas), en frases cortas con la cifra. "escenario_archivo": esos mismos supuestos expresados como palancas (null si el material no trae supuestos).
 - Si el material no trae "altas" con ese nombre, usa las unidades vendidas o afiliaciones nuevas del mes (total de unidades) y dilo en fuentes. Si no trae "bajas", calcúlalas con churn × afiliados del mes anterior.
 - "faltantes_proyeccion": cuáles de estos NO encontraste para el mes base: afiliados, altas, bajas, churn, ingresos, costos o EBITDA.
-- "indicadores": TODAS las filas de indicadores que tengan valores mensuales en el material (ingresos por línea, costos por rubro, nómina, unidades, ticket medio, % efectividad, % disponibilidad, tráfico, EBITDA, margen, etc.), máximo 60 filas; prioriza totales y KPIs. Por fila: "nombre" como aparece; "grupo" uno de ingreso_total, ingreso, costo_total, costo, nomina, ebitda, margen, volumen, precio, tasa, otro (precio = ticket, tarifa o valor promedio; tasa = porcentajes como efectividad, disponibilidad, churn, conversión); "unidad" mn (millones), cop (pesos), pct o num, y convierte los valores a esa unidad; "agregado" suma, promedio o cierre (cierre para saldos como afiliados activos); "real" = {"AAAA-MM": valor} solo meses reales; "plan" = {"AAAA-MM": valor} meses de presupuesto o meta. Copia las cifras tal como aparecen; null si una celda está vacía.
+- "indicadores": TODAS las filas de indicadores que tengan valores mensuales en el material (ingresos por línea, costos por rubro, nómina, unidades, ticket medio, % efectividad, % disponibilidad, tráfico, EBITDA, margen, etc.), máximo 60 filas; prioriza totales y KPIs. Por fila: "nombre" como aparece; "grupo" uno de ingreso_total, ingreso, costo_total, costo, nomina, ebitda, margen, trafico, volumen, precio, tasa, otro (trafico = visitas, leads o ingresos a sede; precio = ticket, tarifa o valor promedio; tasa = porcentajes como efectividad, disponibilidad, churn, conversión); "unidad" mn (millones), cop (pesos), pct o num, y convierte los valores a esa unidad; "agregado" suma, promedio o cierre (cierre para saldos como afiliados activos); "real" = {"AAAA-MM": valor} solo meses reales; "plan" = {"AAAA-MM": valor} meses de presupuesto o meta. Copia las cifras tal como aparecen; null si una celda está vacía.
 - "fuentes": qué periodo y qué datos trae cada archivo; si un archivo no se pudo leer o no trae datos, dilo.
 - Para "referencia" usa la meta o el plan del material; si no hay, el referente que muestre; si no, un benchmark marcado como "benchmark".
 - Datos concretos, frases cortas, en español, sin adjetivos de marketing. "prioridad" es UNA sola acción. Plan: 3 a 6 acciones con responsable por rol, plazo y KPI numérico.
@@ -925,7 +925,7 @@ function toMd(doc) {
 }
 
 /* ---------- todos los indicadores ---------- */
-const GRUPOS = { ingreso_total: 'Ingreso total', ingreso: 'Ingreso (línea)', costo_total: 'Costo total', costo: 'Costo (rubro)', nomina: 'Nómina', ebitda: 'EBITDA / resultado', margen: 'Margen %', volumen: 'Volumen / unidades', precio: 'Precio / ticket', tasa: 'Tasa %', otro: 'Otro' };
+const GRUPOS = { ingreso_total: 'Ingreso total', ingreso: 'Ingreso (línea)', costo_total: 'Costo total', costo: 'Costo (rubro)', nomina: 'Nómina', trafico: 'Tráfico / leads', ebitda: 'EBITDA / resultado', margen: 'Margen %', volumen: 'Volumen / unidades', precio: 'Precio / ticket', tasa: 'Tasa %', otro: 'Otro' };
 const METODOS = { estacional: 'Mismo mes año anterior', ultimo: 'Último real', prom3: 'Promedio últimos 3', tendencia: 'Tendencia 12 meses', plan: 'Plan del archivo', calculado: 'Calculado (ingresos − costos)', fijo: 'Valor fijo' };
 const UNIDADES = ['mn', 'cop', 'pct', 'num'], AGGS = { suma: 'Suma', promedio: 'Promedio', cierre: 'Cierre' };
 const ADITIVO = g => g === 'tasa' || g === 'margen';
@@ -938,8 +938,9 @@ function inferGrupo(n, u) {
   if (/costo|gasto|arriendo|arrendamiento|servicios publ|mantenim|egreso/.test(t)) return /total/.test(t) ? 'costo_total' : 'costo';
   if (/ticket|tkm|precio|tarifa|arpu|valor prom|por afiliado/.test(t)) return 'precio';
   if (u === 'pct' || /%|efectividad|disponib|churn|desercion|conversion|ocupacion|tasa|retencion|cumplimiento/.test(t)) return 'tasa';
+  if (/trafico|visita|lead|prospecto|ingresos a sede/.test(t)) return 'trafico';
   if (/ingreso|venta|recaudo|counter|facturac/.test(t)) return /total|operacional/.test(t) ? 'ingreso_total' : 'ingreso';
-  if (/afiliad|unidad|altas|bajas|socio|trafico|visita|lead|cliente|activos|usuarios|clases|asistenc/.test(t)) return 'volumen';
+  if (/afiliad|unidad|altas|bajas|socio|cliente|activos|usuarios|clases/.test(t)) return 'volumen';
   return 'otro';
 }
 function inferAgg(n, g) {
@@ -998,7 +999,7 @@ const BASE_IND = [
   ['ingresos_mn', 'Ingresos', 'mn', 'ingreso_total', 'suma'], ['costos_mn', 'Costos', 'mn', 'costo_total', 'suma'], ['nomina_mn', 'Nómina', 'mn', 'nomina', 'suma'],
   ['costos_usd_mn', 'Costos en dólares', 'mn', 'costo', 'suma'], ['ebitda_mn', 'EBITDA', 'mn', 'ebitda', 'suma'], ['afiliados', 'Afiliados', 'num', 'volumen', 'cierre'],
   ['altas', 'Altas', 'num', 'volumen', 'suma'], ['bajas', 'Bajas', 'num', 'volumen', 'suma'], ['churn_pct', 'Churn %', 'pct', 'tasa', 'promedio'],
-  ['arpu', 'Ingreso por afiliado', 'cop', 'precio', 'promedio'], ['trafico', 'Tráfico', 'num', 'volumen', 'suma'], ['conversion_pct', 'Conversión %', 'pct', 'tasa', 'promedio']];
+  ['arpu', 'Ingreso por afiliado', 'cop', 'precio', 'promedio'], ['trafico', 'Tráfico', 'num', 'trafico', 'suma'], ['conversion_pct', 'Conversión %', 'pct', 'tasa', 'promedio']];
 const indKey = n => norm(n) || 'x';
 function indStore(sede) { if (state.current?._ejemplo) return state.exInd || (state.exInd = {}); return state.indDocs.find(x => x.id === slug(sede)) || {}; }
 function filasInd(doc) {
@@ -1028,7 +1029,7 @@ function defaultG(doc, filas) {
   const ea = doc.escenario_archivo || {}, st = indStore(doc.sede), g = { ...(st.G || {}) };
   const lasts = filas.map(r => Object.keys(r.real).sort().at(-1)).filter(Boolean).sort(), last = lasts.at(-1) || doc.mes;
   const ipc = isNum(Number(ea.ipc)) && Number(ea.ipc) ? Number(ea.ipc) : 4.9;
-  const def = { ipc, precio: Number(ea.precioPct) || ipc, volumen: 0, nomina: Number(ea.salario) || ipc, tasa: 0, desde: addMonth(lasts[0] || last, 1) };
+  const def = { ipc, precio: Number(ea.precioPct) || ipc, volumen: 0, trafico: 0, cvar: 0, nomina: Number(ea.salario) || ipc, tasa: 0, desde: addMonth(lasts[0] || last, 1) };
   def.N = Math.min(36, Math.max(1, monthsDiff(def.desde, `${+last.slice(0, 4) + 1}-12`) + 1));
   for (const k in def) if (g[k] == null || g[k] === '') g[k] = def[k];
   if (!okYm(g.desde)) g.desde = def.desde;
@@ -1036,7 +1037,9 @@ function defaultG(doc, filas) {
 }
 function factorDe(r, G) {
   if (isNum(r.ajuste)) return r.ajuste;
-  return { ingreso_total: ((1 + G.precio / 100) * (1 + G.volumen / 100) - 1) * 100, ingreso: ((1 + G.precio / 100) * (1 + G.volumen / 100) - 1) * 100, costo_total: G.ipc, costo: G.ipc, nomina: G.nomina, precio: G.precio, volumen: G.volumen, ebitda: G.precio, tasa: G.tasa, margen: G.tasa, otro: 0 }[r.grupo] ?? 0;
+  const t = 1 + (G.trafico || 0) / 100, vol = t * (1 + G.volumen / 100), ing = ((1 + G.precio / 100) * vol - 1) * 100;
+  const cos = ((1 + G.ipc / 100) * (1 + (G.cvar || 0) / 100 * (vol - 1)) - 1) * 100;
+  return { ingreso_total: ing, ingreso: ing, costo_total: cos, costo: cos, nomina: G.nomina, precio: G.precio, trafico: (t - 1) * 100, volumen: (vol - 1) * 100, ebitda: G.precio, tasa: G.tasa, margen: G.tasa, otro: 0 }[r.grupo] ?? 0;
 }
 function metodoDe(r, filas) {
   if (r.metodo) return r.metodo;
@@ -1108,7 +1111,7 @@ function renderInd() {
   const filas = filasInd(doc); state.indG = defaultG(doc, filas);
   const head = el('div', 'row'); head.style.justifyContent = 'space-between';
   head.append(el('h2', null, `Todos los indicadores · ${doc.sede}`), el('span', 'src', `${filas.length} indicadores`));
-  P.append(head, el('p', 'src', 'Cada fila se proyecta con su propio método. Ingresos suben con precio y volumen, costos con el IPC, nómina con el aumento salarial, ticket con el precio, tasas % con un cambio en puntos. EBITDA y margen se calculan de ingresos y costos totales cuando existen. Celdas amarillas = proyección.'));
+  P.append(head, el('p', 'src', 'Cada fila se proyecta con su propio método. El tráfico esperado mueve unidades e ingresos; ingresos suben con precio y volumen, costos con el IPC, nómina con el aumento salarial, ticket con el precio, tasas % con un cambio en puntos. EBITDA y margen se calculan de ingresos y costos totales cuando existen. Celdas amarillas = proyección.'));
   // pegar
   const det = el('details', 'paste'); det.append(el('summary', null, 'Pegar filas desde Google Sheets o Excel'));
   const ta = document.createElement('textarea'); ta.placeholder = 'Copia desde la hoja la fila de meses (ej: ene-26 … dic-26) y las filas de indicadores debajo, con el nombre en la primera columna. Pega aquí.'; ta.setAttribute('aria-label', 'Filas pegadas');
@@ -1127,10 +1130,10 @@ function renderInd() {
   // hipótesis globales
   const G = state.indG, gg = el('div', 'ig');
   const gIn = (k, lab, step) => { const l = el('label', null, lab); l.append(numInput('g-' + k, G[k], step, v => { G[k] = v ?? 0; saveInd({ G: { ...G } }); drawInd(); })); gg.append(l); };
-  gIn('ipc', 'IPC costos (%)', 0.1); gIn('precio', 'Precio / ticket (%)', 0.1); gIn('volumen', 'Volumen (%)', 0.5); gIn('nomina', 'Nómina (%)', 0.1); gIn('tasa', 'Tasas % (± pts)', 0.1);
+  gIn('trafico', 'Tráfico esperado (%)', 0.5); gIn('volumen', 'Conversión (%)', 0.5); gIn('ipc', 'IPC costos (%)', 0.1); gIn('cvar', 'Costos variables (%)', 1); gIn('precio', 'Precio / ticket (%)', 0.1); gIn('nomina', 'Nómina (%)', 0.1); gIn('tasa', 'Tasas % (± pts)', 0.1);
   const ld = el('label', null, 'Desde'); const md = document.createElement('input'); md.type = 'month'; md.value = G.desde; md.addEventListener('change', () => { if (okYm(md.value)) { G.desde = md.value; saveInd({ G: { ...G } }); drawInd(); } }); ld.append(md); gg.append(ld);
   const ln = el('label', null, 'Meses'); ln.append(numInput('g-N', G.N, 1, v => { G.N = Math.min(36, Math.max(1, Math.round(v || 1))); saveInd({ G: { ...G } }); drawInd(); })); gg.append(ln);
-  P.append(el('div', 'label', 'Hipótesis generales'), gg, el('p', 'src', `IPC por defecto 4,9 % para 2027: promedio de BanRep (4,8 %) y analistas (5,0 %) a dic-2026${doc.escenario_archivo?.ipc ? '; si el archivo trae supuestos, se usan esos' : ''}. Un ajuste en la fila reemplaza el general.`));
+  P.append(el('div', 'label', 'Hipótesis generales'), gg, el('p', 'src', `IPC por defecto 4,9 % para 2027: promedio de BanRep (4,8 %) y analistas (5,0 %) a dic-2026${doc.escenario_archivo?.ipc ? '; si el archivo trae supuestos, se usan esos' : ''}. Tráfico esperado: variación del tráfico contra el mismo mes del año anterior; mueve en cadena tráfico → unidades/afiliaciones → ingresos (volumen = tráfico × conversión). "Costos que suben con el volumen" = la parte de los costos que crece con las ventas (comisiones, insumos); con 0 % todo el tráfico extra pasa directo al EBITDA. Un ajuste en la fila reemplaza el general.`));
   const cl = el('button', 'btn ghost', 'Proponer método y ajuste por fila con Claude'); cl.type = 'button'; cl.onclick = () => proponerInd(cl);
   P.append(cl);
   const an = el('div'); an.id = 'indAnalisis'; P.append(an); pintarAnalisis();
@@ -1206,7 +1209,7 @@ async function proponerInd(btn) {
   const resumen = R.filas.map(r => { const ks = Object.keys(r.real).sort().slice(-14); return `- ${r.nombre} [grupo ${r.grupo}, unidad ${r.unidad}, ${r.agg}] real: ${ks.map(m => `${m}=${Math.round(r.real[m] * 100) / 100}`).join(', ')}${Object.keys(r.plan).length ? ` · plan ${yF}: ${fmtU(r.unidad, aggAnio(r, yF, r.plan).v)}` : ''} · método actual: ${METODOS[r.metodoUsado]} ${num(r.factor, 1)}${ADITIVO(r.grupo) ? ' pts' : ' %'} → ${yF}: ${fmtU(r.unidad, aggAnio(r, yF, r.v).v)}`; }).join('\n');
   try {
     const res = await sample.json(`Eres analista financiero senior. Revisa la proyección fila por fila de ${doc.sede} (${doc.negocio || $('#negocio').value}) de ${mesLabel(G.desde)} a ${mesLabel(R.meses.at(-1))}.
-Hipótesis generales: IPC ${G.ipc} %, precio ${G.precio} %, volumen ${G.volumen} %, nómina ${G.nomina} %, tasas ${G.tasa} pts.
+Hipótesis generales: tráfico ${G.trafico} % (mueve unidades e ingresos), IPC ${G.ipc} %, costos variables con el volumen ${G.cvar} %, precio ${G.precio} %, volumen adicional por conversión ${G.volumen} %, nómina ${G.nomina} %, tasas ${G.tasa} pts.
 Indicadores:
 ${resumen}
 
