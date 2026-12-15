@@ -926,7 +926,7 @@ function toMd(doc) {
 
 /* ---------- todos los indicadores ---------- */
 const GRUPOS = { ingreso_total: 'Ingreso total', ingreso: 'Ingreso (línea)', costo_total: 'Costo total', costo: 'Costo (rubro)', nomina: 'Nómina', trafico: 'Tráfico / leads', ebitda: 'EBITDA / resultado', margen: 'Margen %', volumen: 'Volumen / unidades', precio: 'Precio / ticket', tasa: 'Tasa %', otro: 'Otro' };
-const METODOS = { estacional: 'Mismo mes año anterior', ultimo: 'Último real', prom3: 'Promedio últimos 3', tendencia: 'Tendencia 12 meses', plan: 'Plan del archivo', calculado: 'Calculado (ingresos − costos)', fijo: 'Valor fijo' };
+const METODOS = { nivel: 'Nivel actual × estacionalidad', estacional: 'Mismo mes año anterior', suma: 'Suma de líneas', flujo: 'Flujo: anterior × (1 − churn) + altas', ultimo: 'Último real', prom3: 'Promedio últimos 3', tendencia: 'Tendencia 12 meses', plan: 'Plan del archivo', calculado: 'Calculado (ingresos − costos / margen)', fijo: 'Valor fijo' };
 const UNIDADES = ['mn', 'cop', 'pct', 'num'], AGGS = { suma: 'Suma', promedio: 'Promedio', cierre: 'Cierre' };
 const ADITIVO = g => g === 'tasa' || g === 'margen';
 const okYm = m => /^\d{4}-\d{2}$/.test(m || '');
@@ -1029,54 +1029,139 @@ function defaultG(doc, filas) {
   const ea = doc.escenario_archivo || {}, st = indStore(doc.sede), g = { ...(st.G || {}) };
   const lasts = filas.map(r => Object.keys(r.real).sort().at(-1)).filter(Boolean).sort(), last = lasts.at(-1) || doc.mes;
   const ipc = isNum(Number(ea.ipc)) && Number(ea.ipc) ? Number(ea.ipc) : 4.9;
-  const def = { ipc, precio: Number(ea.precioPct) || ipc, volumen: 0, trafico: 0, cvar: 0, nomina: Number(ea.salario) || ipc, tasa: 0, desde: addMonth(lasts[0] || last, 1) };
+  const def = { ipc, precio: Number(ea.precioPct) || ipc, volumen: 0, trafico: 0, cvar: 0, nomina: Number(ea.salario) || ipc, tasa: 0, mesPrecio: Math.min(12, Math.max(1, Math.round(Number(ea.precioMes) || 1))), mesNomina: Math.min(12, Math.max(1, Math.round(Number(ea.salarioMes) || 1))), desde: addMonth(lasts[0] || last, 1) };
   def.N = Math.min(36, Math.max(1, monthsDiff(def.desde, `${+last.slice(0, 4) + 1}-12`) + 1));
   for (const k in def) if (g[k] == null || g[k] === '') g[k] = def[k];
   if (!okYm(g.desde)) g.desde = def.desde;
   return g;
 }
-function factorDe(r, G) {
-  if (isNum(r.ajuste)) return r.ajuste;
-  const t = 1 + (G.trafico || 0) / 100, vol = t * (1 + G.volumen / 100), ing = ((1 + G.precio / 100) * vol - 1) * 100;
-  const cos = ((1 + G.ipc / 100) * (1 + (G.cvar || 0) / 100 * (vol - 1)) - 1) * 100;
-  return { ingreso_total: ing, ingreso: ing, costo_total: cos, costo: cos, nomina: G.nomina, precio: G.precio, trafico: (t - 1) * 100, volumen: (vol - 1) * 100, ebitda: G.precio, tasa: G.tasa, margen: G.tasa, otro: 0 }[r.grupo] ?? 0;
+/* ---- motor: componentes de hipótesis con su mes de entrada (0 = desde el primer mes proyectado) ---- */
+function componentes(r, G) {
+  const t = G.trafico || 0, vol = ((1 + t / 100) * (1 + (G.volumen || 0) / 100) - 1) * 100, mp = G.mesPrecio || 1, mnm = G.mesNomina || 1;
+  if (isNum(r.ajuste)) return [{ f: r.ajuste, mes: { ingreso_total: mp, ingreso: mp, precio: mp, ebitda: mp, nomina: mnm, costo: 1, costo_total: 1 }[r.grupo] ?? 0 }];
+  switch (r.grupo) {
+    case 'ingreso_total': case 'ingreso': return [{ f: G.precio, mes: mp }, { f: vol, mes: 0 }];
+    case 'precio': return [{ f: G.precio, mes: mp }];
+    case 'trafico': return [{ f: t, mes: 0 }];
+    case 'volumen': return [{ f: vol, mes: 0 }];
+    case 'costo_total': if (r._nom > 0) return [{ f: G.ipc * (1 - r._nom), mes: 1 }, { f: G.nomina * r._nom, mes: mnm }, { f: (G.cvar || 0) / 100 * vol, mes: 0 }];
+    case 'costo': return [{ f: G.ipc, mes: 1 }, { f: (G.cvar || 0) / 100 * vol, mes: 0 }];
+    case 'nomina': return [{ f: G.nomina, mes: mnm }];
+    case 'ebitda': return [{ f: G.precio, mes: mp }];
+    case 'tasa': case 'margen': return [{ f: G.tasa, mes: 0 }];
+    default: return [];
+  }
+}
+function factorDe(r, G) { const c = componentes(r, G); return ADITIVO(r.grupo) ? c.reduce((a, x) => a + x.f, 0) : (c.reduce((a, x) => a * (1 + x.f / 100), 1) - 1) * 100; }
+function hipTxt(r) {
+  const by = {}; r.comps.forEach(c => { if (Math.abs(c.f) < 0.005) return; by[c.mes] = ADITIVO(r.grupo) ? (by[c.mes] || 0) + c.f : ((1 + (by[c.mes] || 0) / 100) * (1 + c.f / 100) - 1) * 100; });
+  const t = Object.entries(by).map(([mes, f]) => `${f >= 0 ? '+' : ''}${num(f, 1)}${ADITIVO(r.grupo) ? ' pts' : ' %'}${+mes ? ' en ' + MES[mes - 1] : ' desde el inicio'}`).join(', ');
+  return t ? ' · ' + t : '';
+}
+function vecesAj(last, m, mes) { if (!mes) return 1; let n = 0; for (let x = addMonth(last, 1); x <= m; x = addMonth(x, 1)) if (+x.slice(5) === mes) n++; return n; }
+const media = xs => xs.reduce((a, b) => a + b, 0) / xs.length;
+// índice estacional por mes del año: valor / promedio móvil centrado de 12 meses (o diferencia, si es aditivo)
+function estacionalidad(real, add, porAnio) {
+  const ks = Object.keys(real).sort(); if (ks.length < 13) return null;
+  const sums = Array(12).fill(0), cnt = Array(12).fill(0);
+  // 1) años calendario completos: valor / promedio del año (los aumentos de enero no se confunden con temporada)
+  const anios = [...new Set(ks.map(m => m.slice(0, 4)))].filter(y => Array.from({ length: 12 }, (_, i) => `${y}-${String(i + 1).padStart(2, '0')}`).every(m => isNum(real[m])));
+  if (porAnio) for (const y of anios) {
+    const xs = Array.from({ length: 12 }, (_, i) => real[`${y}-${String(i + 1).padStart(2, '0')}`]), mu = media(xs);
+    if (!add && !(mu > 0)) continue;
+    xs.forEach((x, i) => { sums[i] += add ? x - mu : x / mu; cnt[i]++; });
+  }
+  // 2) sin años completos: promedio móvil centrado de 12 meses
+  if (!cnt.some(Boolean)) for (const m of ks) {
+    const w = []; for (let d = -6; d <= 5; d++) { const x = real[addMonth(m, d)]; if (isNum(x)) w.push(x); }
+    if (w.length < 10) continue;
+    const mu = media(w); if (!add && !(mu > 0)) continue;
+    const i = +m.slice(5) - 1; sums[i] += add ? real[m] - mu : real[m] / mu; cnt[i]++;
+  }
+  if (cnt.filter(Boolean).length < 6) return null;
+  const s = sums.map((v, i) => cnt[i] ? v / cnt[i] : (add ? 0 : 1)), mu = media(s);
+  return s.map(v => add ? v - mu : v / mu);
+}
+// base sin hipótesis: nivel desestacionalizado de los últimos 3 meses × índice del mes
+function baseNivel(real, add, porAnio) {
+  const ks = Object.keys(real).sort(); if (!ks.length) return null;
+  const s = estacionalidad(real, add, porAnio), idx = m => s ? s[+m.slice(5) - 1] : (add ? 0 : 1);
+  const L = media(ks.slice(-3).map(m => add ? real[m] - idx(m) : real[m] / idx(m)));
+  return { f: m => add ? L + idx(m) : L * idx(m), estacional: !!s };
+}
+// error de la base: se esconden los últimos 6 meses reales y se proyectan con lo anterior
+function backtest(r, met) {
+  const ks = Object.keys(r.real).sort(); if (ks.length < 19) return null;
+  const H = ks.slice(-6), train = Object.fromEntries(ks.slice(0, -6).map(m => [m, r.real[m]])), add = ADITIVO(r.grupo), addN = add || Object.values(r.real).some(x => x <= 0);
+  let pred;
+  if (met === 'nivel') { const b = baseNivel(train, addN, r.grupo === 'precio'); if (!b) return null; pred = H.map(m => b.f(m)); }
+  else { const v = { ...train }, lt = ks.at(-7); pred = H.map(m => { const y = isNum(v[addMonth(m, -12)]) ? v[addMonth(m, -12)] : train[lt]; v[m] = y; return y; }); }
+  const act = H.map(m => r.real[m]);
+  if (add) return { v: media(pred.map((p, i) => Math.abs(p - act[i]))), pts: true };
+  const den = act.reduce((a, b) => a + Math.abs(b), 0); return den ? { v: pred.reduce((a, p, i) => a + Math.abs(p - act[i]), 0) / den * 100, pts: false } : null;
+}
+// relaciones entre filas
+function lineasDe(r, filas) {
+  const g = r.grupo === 'ingreso_total' ? ['ingreso'] : r.grupo === 'costo_total' ? ['costo', 'nomina'] : null; if (!g) return null;
+  const ls = filas.filter(x => g.includes(x.grupo) && x.id !== r.id); if (ls.length < 2) return null;
+  const ms = Object.keys(r.real).sort().slice(-12).filter(m => ls.every(l => isNum(l.real[m]))); if (ms.length < 6) return null;
+  const ratio = ms.reduce((a, m) => a + r.real[m], 0) / ms.reduce((a, m) => a + ls.reduce((b, l) => b + l.real[m], 0), 0);
+  return ratio > 0.85 && ratio < 1.15 ? { ls, ratio } : null;
+}
+function flujoDe(r, filas) {
+  if (r.agg !== 'cierre' || !/afiliad|activos|socios/i.test(r.nombre)) return null;
+  const A = filas.find(x => x.id !== r.id && x.grupo === 'volumen' && /altas|nuev|vendid|afiliacion/i.test(x.nombre)), C = filas.find(x => x.grupo === 'tasa' && /churn|desercion|deserción|retiro/i.test(x.nombre));
+  return A && C ? { A, C } : null;
 }
 function metodoDe(r, filas) {
-  if (r.metodo) return r.metodo;
-  if (r.grupo === 'ebitda' && filas.some(x => x.grupo === 'ingreso_total') && filas.some(x => x.grupo === 'costo_total')) return 'calculado';
-  if (r.grupo === 'margen' && filas.some(x => x.grupo === 'ingreso_total') && filas.some(x => x.grupo === 'ebitda')) return 'calculado';
-  return 'estacional';
+  if (r.metodo) return { met: r.metodo, auto: false };
+  if (r.grupo === 'ebitda' && filas.some(x => x.grupo === 'ingreso_total') && filas.some(x => x.grupo === 'costo_total')) return { met: 'calculado', auto: true };
+  if (r.grupo === 'margen' && filas.some(x => x.grupo === 'ingreso_total') && filas.some(x => x.grupo === 'ebitda')) return { met: 'calculado', auto: true };
+  if (lineasDe(r, filas)) return { met: 'suma', auto: true };
+  if (flujoDe(r, filas)) return { met: 'flujo', auto: true };
+  const en = backtest(r, 'nivel'), ee = backtest(r, 'estacional');
+  if (en && ee) return { met: en.v <= ee.v ? 'nivel' : 'estacional', auto: true };
+  return { met: Object.keys(r.real).length >= 13 ? 'estacional' : 'nivel', auto: true };
 }
 function proyectarInd(filas, G) {
-  const meses = Array.from({ length: G.N }, (_, i) => addMonth(G.desde, i)), out = new Map();
-  const uno = (r, met, ext) => {
-    const v = { ...r.real }, reals = Object.keys(r.real).sort(), last = reals.at(-1), f = factorDe(r, G), add = ADITIVO(r.grupo), proj = {};
-    const aplicar = (b, veces) => add ? b + f * veces : b * Math.pow(1 + f / 100, veces);
+  // peso de la nómina en los costos totales (últimos 12 meses con ambos datos)
+  const Ct = filas.find(x => x.grupo === 'costo_total'), Nm = filas.filter(x => x.grupo === 'nomina');
+  if (Ct && Nm.length && !lineasDe(Ct, filas)) { const ms = Object.keys(Ct.real).sort().slice(-12).filter(m => Nm.every(n => isNum(n.real[m]))); const sc = ms.reduce((a, m) => a + Ct.real[m], 0); if (ms.length >= 3 && sc > 0) { const w = ms.reduce((a, m) => a + Nm.reduce((b, n) => b + n.real[m], 0), 0) / sc; filas = filas.map(x => x === Ct ? { ...x, _nom: Math.min(0.9, Math.max(0, w)) } : x); } }
+  const meses = Array.from({ length: G.N }, (_, i) => addMonth(G.desde, i)), out = new Map(), fin = meses.at(-1);
+  const uno = (r, met, auto, ext) => {
+    const v = { ...r.real }, reals = Object.keys(r.real).sort(), last = reals.at(-1), add = ADITIVO(r.grupo), addN = add || Object.values(r.real).some(x => x <= 0);
+    const comps = componentes(r, G), f = factorDe(r, G), proj = {};
+    const hip = (b, m) => { let y = b; for (const c of comps) { const n = vecesAj(last, m, c.mes); if (n) y = add ? y + c.f * n : y * Math.pow(1 + c.f / 100, n); } return y; };
+    const nb = baseNivel(r.real, addN, r.grupo === 'precio');
     const lin = (() => { const pts = reals.slice(-12).map(m => [monthsDiff(last, m), r.real[m]]); if (pts.length < 3) return null; const n = pts.length, sx = pts.reduce((a, p) => a + p[0], 0), sy = pts.reduce((a, p) => a + p[1], 0), sxx = pts.reduce((a, p) => a + p[0] * p[0], 0), sxy = pts.reduce((a, p) => a + p[0] * p[1], 0); const b = (n * sxy - sx * sy) / (n * sxx - sx * sx || 1); return k => (sy - b * sx) / n + b * k; })();
-    const fin = meses.at(-1), mr = last && last < meses[0] ? Array.from({ length: monthsDiff(last, fin) }, (_, i) => addMonth(last, i + 1)) : meses;
+    const estac = m => { const b = v[addMonth(m, -12)]; return isNum(b) ? (add ? b + f : b * (1 + f / 100)) : nb ? hip(nb.f(m), m) : null; };
+    const mr = last && last < meses[0] ? Array.from({ length: monthsDiff(last, fin) }, (_, i) => addMonth(last, i + 1)) : meses;
     for (const m of mr) {
-      if (isNum(r.real[m])) continue;
-      const k = last ? monthsDiff(last, m) : 1, veces = Math.max(1, Math.ceil(k / 12)); let y = null;
-      const ult = () => last ? aplicar(r.real[last], veces) : null;
-      if (met === 'calculado' && ext) y = ext(m);
+      if (isNum(r.real[m]) || !last) continue;
+      let y = null;
+      if (ext) y = ext(m, v);
       else if (met === 'fijo' && isNum(r.valor)) y = r.valor;
       else if (met === 'plan' && isNum(r.plan[m])) y = r.plan[m];
-      else if (met === 'tendencia' && lin) y = lin(k);
-      else if (met === 'prom3' && last) { const l3 = reals.slice(-3).map(x => r.real[x]); y = aplicar(l3.reduce((a, b) => a + b, 0) / l3.length, veces); }
-      else if (met === 'ultimo') y = ult();
-      if (!isNum(y)) { const b = v[addMonth(m, -12)]; y = isNum(b) ? aplicar(b, 1) : ult(); }
+      else if (met === 'tendencia' && lin) y = lin(monthsDiff(last, m));
+      else if (met === 'nivel' && nb) y = hip(nb.f(m), m);
+      else if (met === 'prom3') y = hip(media(reals.slice(-3).map(x => r.real[x])), m);
+      else if (met === 'ultimo') y = hip(r.real[last], m);
+      if (!isNum(y)) y = estac(m);
       if (isNum(y) && isNum(r.minimo)) y = Math.max(r.minimo, y);
       if (isNum(y) && r.unidad === 'pct' && r.grupo !== 'margen') y = Math.min(100, Math.max(0, y));
       if (isNum(y)) { v[m] = y; proj[m] = y; }
     }
-    return { ...r, metodoUsado: met, factor: f, v, proj };
+    const err = ['nivel', 'estacional'].includes(met) ? backtest(r, met) : null;
+    return { ...r, metodoUsado: met, auto, factor: f, comps, v, proj, err, estacionalOk: !!nb?.estacional };
   };
-  const orden = filas.map(r => ({ r, met: metodoDe(r, filas) }));
-  orden.filter(o => o.met !== 'calculado').forEach(o => out.set(o.r.id, uno(o.r, o.met)));
-  const tot = g => { const r = filas.find(x => x.grupo === g); return r && out.get(r.id); };
-  orden.filter(o => o.met === 'calculado' && o.r.grupo !== 'margen').forEach(o => { const I = tot('ingreso_total'), C = tot('costo_total'); out.set(o.r.id, uno(o.r, 'calculado', I && C ? m => isNum(I.v[m]) && isNum(C.v[m]) ? I.v[m] - C.v[m] : null : null)); });
-  orden.filter(o => o.met === 'calculado' && o.r.grupo === 'margen').forEach(o => { const I = tot('ingreso_total'), E = tot('ebitda'); out.set(o.r.id, uno(o.r, 'calculado', I && E ? m => isNum(I.v[m]) && isNum(E.v[m]) && I.v[m] ? E.v[m] / I.v[m] * 100 : null : null)); });
-  return { meses, filas: filas.map(r => out.get(r.id)) };
+  const ord = filas.map(r => ({ r, ...metodoDe(r, filas) })), get = r => r && out.get(r.id), tot = g => get(filas.find(x => x.grupo === g));
+  ord.filter(o => !['calculado', 'suma', 'flujo'].includes(o.met)).forEach(o => out.set(o.r.id, uno(o.r, o.met, o.auto)));
+  ord.filter(o => o.met === 'flujo').forEach(o => { const fl = flujoDe(o.r, filas); out.set(o.r.id, uno(o.r, 'flujo', o.auto, fl ? (m, v) => { const p = v[addMonth(m, -1)], a = get(fl.A)?.v[m], c = get(fl.C)?.v[m]; return [p, a, c].every(isNum) ? p * (1 - c / 100) + a : null; } : null)); });
+  ord.filter(o => o.met === 'suma').forEach(o => { const ln = lineasDe(o.r, filas); out.set(o.r.id, uno(o.r, 'suma', o.auto, ln ? m => { const xs = ln.ls.map(l => get(l)?.v[m]); return xs.every(isNum) ? ln.ratio * xs.reduce((a, b) => a + b, 0) : null; } : null)); });
+  ord.filter(o => o.met === 'calculado' && o.r.grupo !== 'margen').forEach(o => { const I = tot('ingreso_total'), C = tot('costo_total'); out.set(o.r.id, uno(o.r, 'calculado', o.auto, I && C ? m => isNum(I.v[m]) && isNum(C.v[m]) ? I.v[m] - C.v[m] : null : null)); });
+  ord.filter(o => o.met === 'calculado' && o.r.grupo === 'margen').forEach(o => { const I = tot('ingreso_total'), E = tot('ebitda'); out.set(o.r.id, uno(o.r, 'calculado', o.auto, I && E ? m => isNum(I.v[m]) && isNum(E.v[m]) && I.v[m] ? E.v[m] / I.v[m] * 100 : null : null)); });
+  const res = filas.map(r => out.get(r.id));
+  return { meses, filas: res, I: tot('ingreso_total'), C: tot('costo_total'), E: tot('ebitda') };
 }
 function aggAnio(r, y, obj) {
   const ms = Array.from({ length: 12 }, (_, i) => `${y}-${String(i + 1).padStart(2, '0')}`).filter(m => isNum(obj[m]));
@@ -1131,9 +1216,12 @@ function renderInd() {
   const G = state.indG, gg = el('div', 'ig');
   const gIn = (k, lab, step) => { const l = el('label', null, lab); l.append(numInput('g-' + k, G[k], step, v => { G[k] = v ?? 0; saveInd({ G: { ...G } }); drawInd(); })); gg.append(l); };
   gIn('trafico', 'Tráfico esperado (%)', 0.5); gIn('volumen', 'Conversión (%)', 0.5); gIn('ipc', 'IPC costos (%)', 0.1); gIn('cvar', 'Costos variables (%)', 1); gIn('precio', 'Precio / ticket (%)', 0.1); gIn('nomina', 'Nómina (%)', 0.1); gIn('tasa', 'Tasas % (± pts)', 0.1);
+  const mSel = (k, lab) => { const l = el('label', null, lab), se = document.createElement('select'); se.id = 'g-' + k; MES.forEach((m, i) => { const o = el('option', null, m); o.value = i + 1; se.append(o); }); se.value = G[k]; se.addEventListener('change', () => { G[k] = +se.value; saveInd({ G: { ...G } }); drawInd(); }); l.append(se); gg.append(l); };
+  mSel('mesPrecio', 'Mes del aumento de precio'); mSel('mesNomina', 'Mes del aumento de nómina');
   const ld = el('label', null, 'Desde'); const md = document.createElement('input'); md.type = 'month'; md.value = G.desde; md.addEventListener('change', () => { if (okYm(md.value)) { G.desde = md.value; saveInd({ G: { ...G } }); drawInd(); } }); ld.append(md); gg.append(ld);
   const ln = el('label', null, 'Meses'); ln.append(numInput('g-N', G.N, 1, v => { G.N = Math.min(36, Math.max(1, Math.round(v || 1))); saveInd({ G: { ...G } }); drawInd(); })); gg.append(ln);
-  P.append(el('div', 'label', 'Hipótesis generales'), gg, el('p', 'src', `IPC por defecto 4,9 % para 2027: promedio de BanRep (4,8 %) y analistas (5,0 %) a dic-2026${doc.escenario_archivo?.ipc ? '; si el archivo trae supuestos, se usan esos' : ''}. Tráfico esperado: variación del tráfico contra el mismo mes del año anterior; mueve en cadena tráfico → unidades/afiliaciones → ingresos (volumen = tráfico × conversión). "Costos variables" = la parte de los costos que crece con las ventas (comisiones, insumos); con 0 % todo el tráfico extra pasa directo al EBITDA. Un ajuste en la fila reemplaza el general.`));
+  P.append(el('div', 'label', 'Hipótesis generales'), gg, el('p', 'src', `IPC por defecto 4,9 % para 2027: promedio de BanRep (4,8 %) y analistas (5,0 %) a dic-2026${doc.escenario_archivo?.ipc ? '; si el archivo trae supuestos, se usan esos' : ''}. Tráfico esperado: variación del tráfico contra el mismo mes del año anterior; mueve en cadena tráfico → unidades/afiliaciones → ingresos (volumen = tráfico × conversión). "Costos variables" = la parte de los costos que crece con las ventas (comisiones, insumos); con 0 % todo el tráfico extra pasa directo al EBITDA. Los aumentos de precio y nómina entran en su mes; el IPC de costos en enero; tráfico, conversión y tasas desde el primer mes proyectado. Un ajuste en la fila reemplaza el general.`));
+  P.append(el('p', 'src', 'Método automático: EBITDA y margen se calculan; los totales se arman con la suma de sus líneas cuando cuadran (±15 %); afiliados con anterior × (1 − churn) + altas cuando existen esas filas. Las demás filas usan la base con menor error en los últimos 6 meses reales: "Nivel actual × estacionalidad" (ritmo de los últimos 3 meses ajustado por la temporada de cada mes; la temporada sale del promedio móvil centrado de 12 meses, y en tickets y precios de años calendario completos para no confundir el aumento de enero con temporada; las hipótesis se suman sobre ese ritmo) o "Mismo mes año anterior" (las hipótesis son la variación contra el año pasado).'));
   const cl = el('button', 'btn ghost', 'Proponer método y ajuste por fila con Claude'); cl.type = 'button'; cl.onclick = () => proponerInd(cl);
   P.append(cl);
   const an = el('div'); an.id = 'indAnalisis'; P.append(an); pintarAnalisis();
@@ -1162,19 +1250,31 @@ function drawInd() {
   const out = $('#indOut'), doc = state.current; if (!out) return; out.replaceChildren();
   const filas = filasInd(doc); if (!filas.length) return;
   const G = state.indG, R = proyectarInd(filas, G); state.indRes = R;
-  const yF = +R.meses.at(-1).slice(0, 4), yP = yF - 1, mesesY = Array.from({ length: 12 }, (_, i) => `${yF}-${String(i + 1).padStart(2, '0')}`);
+  const yF = +R.meses.at(-1).slice(0, 4), yP = yF - 1;
+  // margen anual = EBITDA del año / ingresos del año (no promedio de márgenes)
+  const agg = (r, y, k) => { if (r.grupo === 'margen' && R.I && R.E) { const ms = Array.from({ length: 12 }, (_, i) => `${y}-${String(i + 1).padStart(2, '0')}`).filter(m => isNum(R.I[k][m]) && isNum(R.E[k][m])); const si = ms.reduce((a, m) => a + R.I[k][m], 0); return ms.length && si ? { v: ms.reduce((a, m) => a + R.E[k][m], 0) / si * 100, n: ms.length } : aggAnio(r, y, r[k]); } return aggAnio(r, y, r[k]); };
   // resumen anual
   const sum = R.filas.map(r => {
-    const a = aggAnio(r, yF, r.v), b = aggAnio(r, yP, r.v), p = aggAnio(r, yF, r.plan), tr = el('tr');
+    const a = agg(r, yF, 'v'), b = agg(r, yP, 'v'), p = agg(r, yF, 'plan'), tr = el('tr');
     const add = ADITIVO(r.grupo) || r.unidad === 'pct', dv = isNum(a.v) && isNum(b.v) && (a.n === b.n || r.agg !== 'suma') ? (add ? a.v - b.v : b.v ? (a.v / b.v - 1) * 100 : null) : null;
     const dp = isNum(a.v) && isNum(p.v) && p.n === a.n ? (add ? a.v - p.v : p.v ? (a.v / p.v - 1) * 100 : null) : null;
     const neg = ['costo', 'costo_total', 'nomina'].includes(r.grupo) || /churn|baja|deserc/i.test(r.nombre);
     const dcell = d => { if (isNum(d) && Math.abs(d) < 0.05) d = 0; const td = el('td', 'num r dev', isNum(d) ? (d > 0 ? '+' : '') + num(d, 1) + (add ? ' pts' : ' %') : '—'); if (isNum(d) && Math.abs(d) >= 0.05) td.classList.add((d > 0) !== neg ? 'pos' : 'neg'); return td; };
-    tr.append(el('td', null, r.nombre), el('td', 'num r', fmtU(r.unidad, b.v) + (b.n && b.n < 12 ? ` (${b.n}m)` : '')), el('td', 'num r', fmtU(r.unidad, a.v) + (a.n && a.n < 12 ? ` (${a.n}m)` : '')), dcell(dv), el('td', 'num r', fmtU(r.unidad, p.v)), dcell(dp), el('td', 'src', METODOS[r.metodoUsado] + (r.metodoUsado !== 'calculado' && r.metodoUsado !== 'fijo' ? ` · ${r.factor >= 0 ? '+' : ''}${num(r.factor, 1)}${ADITIVO(r.grupo) ? ' pts' : ' %'}` : '')));
+    tr.append(el('td', null, r.nombre), el('td', 'num r', fmtU(r.unidad, b.v) + (b.n && b.n < 12 ? ` (${b.n}m)` : '')), el('td', 'num r', fmtU(r.unidad, a.v) + (a.n && a.n < 12 ? ` (${a.n}m)` : '')), dcell(dv), el('td', 'num r', fmtU(r.unidad, p.v)), dcell(dp), el('td', 'num r', r.err ? (r.err.pts ? num(r.err.v, 1) + ' pts' : num(r.err.v, 1) + ' %') : '—'), el('td', 'src', METODOS[r.metodoUsado] + (r.auto ? ' (auto)' : '') + (!['calculado', 'fijo', 'suma', 'flujo', 'tendencia', 'plan'].includes(r.metodoUsado) ? hipTxt(r) : '')));
     return tr;
   });
-  out.append(el('h3', null, `Resumen ${yF} vs ${yP}`), table(['Indicador', [`${yP}`, 1], [`${yF} proy.`, 1], ['Var.', 1], [`Plan ${yF}`, 1], ['vs plan', 1], 'Método'], sum));
-  out.append(el('p', 'src', `Cada año suma real + proyectado (suma, promedio o cierre según la fila; "(9m)" = meses con dato). Si un año suma menos meses que el otro, no se calcula la variación. Verde = mejora; en costos, nómina y churn, subir es rojo.`));
+  out.append(el('h3', null, `Resumen ${yF} vs ${yP}`), table(['Indicador', [`${yP}`, 1], [`${yF} proy.`, 1], ['Var.', 1], [`Plan ${yF}`, 1], ['vs plan', 1], ['Error base', 1], 'Método'], sum));
+  out.append(el('p', 'src', `Cada año suma real + proyectado (suma, promedio o cierre según la fila; "(9m)" = meses con dato). Si un año suma menos meses que el otro, no se calcula la variación. Verde = mejora; en costos, nómina y churn, subir es rojo. Error base = desvío promedio de la base del método al proyectar los últimos 6 meses reales con los datos anteriores (necesita 19 meses); úsalo como margen de error mensual. El margen anual es EBITDA del año / ingresos del año.`));
+  // sensibilidad
+  if (R.I && R.C) {
+    const anual = (RR, x) => x ? aggAnio(x, yF, x.v).v : null, e0 = (RR => anual(RR, RR.I) - anual(RR, RR.C))(R), i0 = anual(R, R.I), c0 = anual(R, R.C);
+    const pal = [['trafico', 'Tráfico +1 %'], ['volumen', 'Conversión +1 %'], ['precio', 'Precio / ticket +1 %'], ['ipc', 'IPC +1 pt'], ['nomina', 'Nómina +1 %'], ['cvar', 'Costos variables +10 pts', 10]];
+    const rows = pal.map(([k, lab, d = 1]) => { const R2 = proyectarInd(filas, { ...G, [k]: (G[k] || 0) + d }), i1 = anual(R2, R2.I), c1 = anual(R2, R2.C); return { lab, di: i1 - i0, dc: c1 - c0, de: (i1 - c1) - e0 }; })
+      .filter(x => [x.di, x.dc, x.de].every(isNum) && Math.abs(x.di) + Math.abs(x.dc) >= 0.05).sort((a, b) => Math.abs(b.de) - Math.abs(a.de));
+    const u = R.I.unidad, f = v => { const t = fmtU(u, Math.abs(v)); return Math.abs(v) < 0.05 ? '0' : (v < 0 ? '−' : '+') + t.replace(/^−/, ''); };
+    out.append(el('h3', null, `Qué mueve el EBITDA ${yF}`), table(['Palanca', ['Δ Ingresos', 1], ['Δ Costos', 1], ['Δ EBITDA', 1]], rows.map(x => { const tr = el('tr'); const td = el('td', 'num r dev ' + (x.de > 0 ? 'pos' : x.de < 0 ? 'neg' : ''), f(x.de)); tr.append(el('td', null, x.lab), el('td', 'num r', f(x.di)), el('td', 'num r', f(x.dc)), td); return tr; })));
+    out.append(el('p', 'src', `Cada fila mueve una sola hipótesis y deja las demás igual. EBITDA ${yF} actual: ${fmtU(u, e0)}.`));
+  }
   // tabla mensual
   const ms = [...new Set([...R.filas.flatMap(r => Object.keys(r.real)).filter(m => monthsDiff(m, G.desde) >= 1 && monthsDiff(m, G.desde) <= 12), ...R.meses])].sort();
   const mt = R.filas.map(r => { const tr = el('tr'); const td0 = el('td', 'sticky', r.nombre); tr.append(td0); ms.forEach(m => { const pj = isNum(r.proj[m]); const td = el('td', 'num r' + (pj ? ' p' : ''), fmtU(r.unidad, r.v[m])); if (!pj && !isNum(r.real[m]) && isNum(r.plan[m])) { td.textContent = fmtU(r.unidad, r.plan[m]); td.classList.add('pl'); td.title = 'plan'; } tr.append(td); }); return tr; });
@@ -1206,14 +1306,14 @@ async function proponerInd(btn) {
   const doc = state.current, G = state.indG, R = state.indRes; if (!R) return;
   btn.disabled = true; setStatus('Claude está revisando cada indicador…');
   const yF = +R.meses.at(-1).slice(0, 4);
-  const resumen = R.filas.map(r => { const ks = Object.keys(r.real).sort().slice(-14); return `- ${r.nombre} [grupo ${r.grupo}, unidad ${r.unidad}, ${r.agg}] real: ${ks.map(m => `${m}=${Math.round(r.real[m] * 100) / 100}`).join(', ')}${Object.keys(r.plan).length ? ` · plan ${yF}: ${fmtU(r.unidad, aggAnio(r, yF, r.plan).v)}` : ''} · método actual: ${METODOS[r.metodoUsado]} ${num(r.factor, 1)}${ADITIVO(r.grupo) ? ' pts' : ' %'} → ${yF}: ${fmtU(r.unidad, aggAnio(r, yF, r.v).v)}`; }).join('\n');
+  const resumen = R.filas.map(r => { const ks = Object.keys(r.real).sort().slice(-14); return `- ${r.nombre} [grupo ${r.grupo}, unidad ${r.unidad}, ${r.agg}] real: ${ks.map(m => `${m}=${Math.round(r.real[m] * 100) / 100}`).join(', ')}${Object.keys(r.plan).length ? ` · plan ${yF}: ${fmtU(r.unidad, aggAnio(r, yF, r.plan).v)}` : ''} · método actual: ${METODOS[r.metodoUsado]}${r.err ? ` (error base ${num(r.err.v, 1)}${r.err.pts ? ' pts' : ' %'})` : ''} ${num(r.factor, 1)}${ADITIVO(r.grupo) ? ' pts' : ' %'} → ${yF}: ${fmtU(r.unidad, aggAnio(r, yF, r.v).v)}`; }).join('\n');
   try {
     const res = await sample.json(`Eres analista financiero senior. Revisa la proyección fila por fila de ${doc.sede} (${doc.negocio || $('#negocio').value}) de ${mesLabel(G.desde)} a ${mesLabel(R.meses.at(-1))}.
 Hipótesis generales: tráfico ${G.trafico} % (mueve unidades e ingresos), IPC ${G.ipc} %, costos variables con el volumen ${G.cvar} %, precio ${G.precio} %, volumen adicional por conversión ${G.volumen} %, nómina ${G.nomina} %, tasas ${G.tasa} pts.
 Indicadores:
 ${resumen}
 
-Para cada indicador decide el método (estacional = mismo mes del año anterior × ajuste; ultimo; prom3; tendencia; plan; calculado solo para EBITDA o margen; fijo) y el ajuste anual (% para montos, precios y volúmenes; puntos para tasas y márgenes), y un mínimo si aplica una meta. Usa los datos reales: si una fila cae o sube de forma sostenida, refléjalo; si tiene meses atípicos, dilo. Ajustes moderados y justificados con la cifra.
+Para cada indicador decide el método (nivel = ritmo de los últimos 3 meses × estacionalidad, el ajuste se suma sobre ese ritmo; estacional = mismo mes del año anterior × ajuste; ultimo; prom3; tendencia; plan; suma solo para totales; flujo solo para afiliados; calculado solo para EBITDA o margen; fijo). Respeta el error base de cada fila: el método con menor error es la referencia y el ajuste anual (% para montos, precios y volúmenes; puntos para tasas y márgenes), y un mínimo si aplica una meta. Usa los datos reales: si una fila cae o sube de forma sostenida, refléjalo; si tiene meses atípicos, dilo. Ajustes moderados y justificados con la cifra.
 "analisis": 3 a 6 frases cortas con cifras: qué indicadores mueven el resultado de ${yF}, riesgos y qué vigilar. Sin adjetivos de marketing.
 Responde SOLO un JSON: {"analisis":[""],"filas":[{"nombre":"exacto como arriba","metodo":"estacional","ajuste":0,"minimo":null,"porque":"una frase"}]}`, { cache: false, modelTier: 'complex' });
     if (!res || !Array.isArray(res.filas)) throw { code: 'invalid_json' };
