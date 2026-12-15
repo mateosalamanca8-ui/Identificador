@@ -57,6 +57,7 @@ textarea{min-height:64px;resize:vertical}
 .btn:disabled{opacity:.5;cursor:default}
 .status{font-size:13px;color:var(--muted);min-height:1.2em}
 .status.err{color:var(--crit)}
+.histsel{width:100%;min-width:0}
 .hist{display:grid;gap:4px;list-style:none;margin:0;padding:0}
 .hist button{all:unset;cursor:pointer;display:flex;justify-content:space-between;gap:8px;width:100%;box-sizing:border-box;padding:7px 9px;border-radius:6px;font-size:13.5px}
 .hist button:hover{background:var(--sunk)}
@@ -188,7 +189,7 @@ th.sticky,td.sticky{position:sticky;left:0;background:var(--surface);z-index:1;m
 
       <section class="panel" aria-label="Historial">
         <div class="label">Meses guardados</div>
-        <ul class="hist" id="hist"></ul>
+        <select class="histsel" id="hist" aria-label="Mes guardado" hidden></select>
         <p class="empty" id="histEmpty">Cada análisis se guarda aquí por sede y mes. Con dos meses o más de una misma sede, la proyección usa el promedio real y compara lo proyectado contra lo que pasó.</p>
       </section>
     </div>
@@ -500,17 +501,20 @@ async function saveDoc(doc) {
   catch { setStatus('El análisis está listo, pero no se pudo guardar en el historial.', true); }
 }
 function renderHist() {
-  const ul = $('#hist'); ul.replaceChildren();
-  const list = [...state.docs].sort((a, b) => a.sede.localeCompare(b.sede) || b.mes.localeCompare(a.mes));
-  $('#histEmpty').hidden = list.length > 0;
-  list.forEach(d => {
-    const li = document.createElement('li'), b = el('button');
-    b.type = 'button'; if (state.current?.id === d.id) b.classList.add('on');
-    b.append(el('span', null, d.sede), el('span', 'm', mesLabel(d.mes)));
-    b.onclick = () => show(d);
-    li.append(b); ul.append(li);
+  const sel = $('#hist'); sel.replaceChildren();
+  $('#histEmpty').hidden = state.docs.length > 0; sel.hidden = !state.docs.length;
+  const grupos = new Map();
+  state.docs.forEach(d => { const k = slug(d.sede); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(d); });
+  const ph = el('option', null, `Elige sede y mes (${state.docs.length} guardados)`); ph.value = ''; sel.append(ph);
+  [...grupos.values()].sort((a, b) => a[0].sede.localeCompare(b[0].sede)).forEach(ds => {
+    ds.sort((a, b) => b.mes.localeCompare(a.mes));
+    const og = document.createElement('optgroup'); og.label = `${ds.find(d => d.informe)?.sede || ds[0].sede} · ${ds.length} ${ds.length === 1 ? "mes" : "meses"}`;
+    const nom = ds.find(d => d.informe)?.sede || ds[0].sede; ds.forEach(d => { const o = el('option', null, `${nom} · ${mesLabel(d.mes)}${d.informe ? ' · informe' : ''}`); o.value = d.id; og.append(o); });
+    sel.append(og);
   });
+  sel.value = state.current && state.docs.some(d => d.id === state.current.id) ? state.current.id : '';
 }
+$('#hist').addEventListener('change', e => { const d = state.docs.find(x => x.id === e.target.value); if (d) show(d); });
 
 /* ---------- modelo de proyección ----------
    afiliados(t) = afiliados(t−1) × (1 − churn) + altas
