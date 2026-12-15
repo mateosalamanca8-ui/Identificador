@@ -1011,7 +1011,7 @@ function filasInd(doc) {
   [...docs].sort((a, b) => (a.guardado || '').localeCompare(b.guardado || '')).forEach(d => (d.indicadores || []).forEach(r => put(r, 'informe')));
   (st.pegadas || []).forEach(r => put(r, 'pegado'));
   const hayGrupo = g => [...map.values()].some(r => r.grupo === g);
-  BASE_IND.forEach(([k, nombre, unidad, grupo, agg]) => {
+  if (!doc._ejemplo) BASE_IND.forEach(([k, nombre, unidad, grupo, agg]) => {
     const real = {}, plan = {};
     docs.forEach(d => { if (isNum(d.base?.[k])) real[d.mes] = d.base[k]; (d.serie || []).forEach(x => { if (isNum(x[k])) real[x.mes] = x[k]; }); (d.plan || []).forEach(x => { if (isNum(x[k])) plan[x.mes] = x[k]; }); });
     if (!Object.keys(real).length) return;
@@ -1163,7 +1163,7 @@ function drawInd() {
   // resumen anual
   const sum = R.filas.map(r => {
     const a = aggAnio(r, yF, r.v), b = aggAnio(r, yP, r.v), p = aggAnio(r, yF, r.plan), tr = el('tr');
-    const add = ADITIVO(r.grupo) || r.unidad === 'pct', dv = isNum(a.v) && isNum(b.v) ? (add ? a.v - b.v : b.v ? (a.v / b.v - 1) * 100 : null) : null;
+    const add = ADITIVO(r.grupo) || r.unidad === 'pct', dv = isNum(a.v) && isNum(b.v) && (a.n === b.n || r.agg !== 'suma') ? (add ? a.v - b.v : b.v ? (a.v / b.v - 1) * 100 : null) : null;
     const dp = isNum(a.v) && isNum(p.v) && p.n === a.n ? (add ? a.v - p.v : p.v ? (a.v / p.v - 1) * 100 : null) : null;
     const neg = ['costo', 'costo_total', 'nomina'].includes(r.grupo) || /churn|baja|deserc/i.test(r.nombre);
     const dcell = d => { if (isNum(d) && Math.abs(d) < 0.05) d = 0; const td = el('td', 'num r dev', isNum(d) ? (d > 0 ? '+' : '') + num(d, 1) + (add ? ' pts' : ' %') : '—'); if (isNum(d) && Math.abs(d) >= 0.05) td.classList.add((d > 0) !== neg ? 'pos' : 'neg'); return td; };
@@ -1171,7 +1171,7 @@ function drawInd() {
     return tr;
   });
   out.append(el('h3', null, `Resumen ${yF} vs ${yP}`), table(['Indicador', [`${yP}`, 1], [`${yF} proy.`, 1], ['Var.', 1], [`Plan ${yF}`, 1], ['vs plan', 1], 'Método'], sum));
-  out.append(el('p', 'src', `Cada año suma real + proyectado (suma, promedio o cierre según la fila; "(9m)" = meses con dato). Verde = mejora; en costos, nómina y churn, subir es rojo.`));
+  out.append(el('p', 'src', `Cada año suma real + proyectado (suma, promedio o cierre según la fila; "(9m)" = meses con dato). Si un año suma menos meses que el otro, no se calcula la variación. Verde = mejora; en costos, nómina y churn, subir es rojo.`));
   // tabla mensual
   const ms = [...new Set([...R.filas.flatMap(r => Object.keys(r.real)).filter(m => monthsDiff(m, G.desde) >= 1 && monthsDiff(m, G.desde) <= 12), ...R.meses])].sort();
   const mt = R.filas.map(r => { const tr = el('tr'); const td0 = el('td', 'sticky', r.nombre); tr.append(td0); ms.forEach(m => { const pj = isNum(r.proj[m]); const td = el('td', 'num r' + (pj ? ' p' : ''), fmtU(r.unidad, r.v[m])); if (!pj && !isNum(r.real[m]) && isNum(r.plan[m])) { td.textContent = fmtU(r.unidad, r.plan[m]); td.classList.add('pl'); td.title = 'plan'; } tr.append(td); }); return tr; });
