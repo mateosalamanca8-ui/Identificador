@@ -637,10 +637,13 @@ function numInput(id, val, step, onChange) {
   const i = document.createElement('input'); i.type = 'number'; i.id = id; i.step = step; i.value = val ?? '';
   i.addEventListener('input', () => onChange(i.value === '' ? null : Number(i.value))); return i;
 }
+function tituloMedicion() { const v = $('#sede').value.trim(); return v ? `Medición de ${v}` : 'Medición'; }
+$('#sede').addEventListener('input', () => { const t = $('#projTitle'); if (t) t.textContent = tituloMedicion(); });
 function renderProj() {
   const P = $('#projPanel'), doc = state.current, s = state.sup; P.replaceChildren();
   const head = el('div', 'row'); head.style.justifyContent = 'space-between';
-  head.append(el('h2', null, `Proyección · ${doc.sede}`), el('span', 'src', `Mes base: ${mesLabel(doc.mes)}`));
+  const tit = el('h2', null, tituloMedicion()); tit.id = 'projTitle';
+  head.append(tit, el('span', 'src', `Mes base: ${mesLabel(doc.mes)}`));
   P.append(head);
   if (!doc._ejemplo) { const lb = el('div', 'lectbox'); renderLectura(doc.lectura, lb); if (doc.lectura?.length) P.append(lb); }
   if (s.faltan.length) { const m = el('div', 'miss'); const p = el('p'); p.innerHTML = `<b>No encontré en los archivos:</b> ${s.faltan.join(', ')}. Escríbelos en los campos marcados para proyectar.`; m.append(p); if (s.opcional.length) m.append(el('p', null, 'También faltan: ' + s.opcional.join('; ') + '.')); P.append(m); }
